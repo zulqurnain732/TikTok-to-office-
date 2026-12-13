@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import re
 import subprocess
 import time
 from google.auth.transport.requests import Request
@@ -16,25 +17,23 @@ CHANNELS = {
 
 HISTORY_FILE = "uploaded_ids.txt"
 
-# 1. Client ID ko split kiya:
+# 1. Client ID
 P1 = "918969644957-"
-P2 = "tl1cq4oakvi65232c5lh7rcdlqrmeht5"
+P2 = "vic2irpk47ciupb198svocmu4p0d5v6n"
 P3 = ".apps.googleusercontent.com"
 CLIENT_ID = P1 + P2 + P3
 
-# 2. Client Secret ko split kiya:
+# 2. Client Secret
 S1 = "GOCSPX-"
-S2 = "-ukLMXeVG7hF-"
-S3 = "0SakHxLrHaTpBnm"
-CLIENT_SECRET = S1 + S2 + S3
+S2 = "MFP5j0u3l6zC7ENEFy0i9uYMv5_D"
+CLIENT_SECRET = S1 + S2
 
-# 3. Refresh Token ko split kiya:
-T1 = "1//01cEEDCAHU5ESCgYIARAAGAESNwF-L9Ir"
-T2 = "LIOo4mkON9cLijZhF9oBf0wRwTTF0443L"
-T3 = "_m1bW5Z0U1y8odbEiRwAhhsFJe7syfdz5Y"
+# 3. Refresh Token
+T1 = "1//03doyQayOb55rCgYIARAAGAMSSQF-L9IrxS3dzn6P"
+T2 = "FrdmxLk7LCCa0QvwbuLcQT9u8yaOjcz2_sVpOLVkDCty"
+T3 = "osKuMWS1me-mihXQjrP3kUGpyXM86TnLOXzt5Wo"
 REFRESH_TOKEN = T1 + T2 + T3
 
-# Fixed Scopes (Only upload scope, matching original token)
 TOKEN_DATA = {
     "refresh_token": REFRESH_TOKEN,
     "token_uri": "https://oauth2.googleapis.com/token",
@@ -60,81 +59,89 @@ def save_to_history(video_id):
 
 
 def get_next_unuploaded_video(channel_url, uploaded_ids):
-    cmd = [
+    print(f"TikTok profile scan ho rahi hai: {channel_url}...")
+
+    cmd_dump = [
         "yt-dlp",
-        "--impersonate",
-        "chrome",
+        "--impersonate", "chrome",
         "--flat-playlist",
-        "--dump-json",
+        "--playlist-end", "20",
+        "-J",
         channel_url,
     ]
 
-    print(f"Fetching complete channel videos list for: {channel_url} ...")
+    res = subprocess.run(cmd_dump, capture_output=True, text=True)
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
-
-    selected_video = None
-
-    for line in iter(process.stdout.readline, ""):
-        line_str = line.strip()
-        if not line_str:
-            continue
+    entries = []
+    if res.returncode == 0 and res.stdout:
         try:
-            data = json.loads(line_str)
-            v_id = str(data.get("id"))
+            data = json.loads(res.stdout)
+            entries = data.get("entries", [])
+        except Exception as e:
+            print(f"yt-dlp parse notice: {e}")
 
-            if not v_id:
-                continue
+    # Fallback: Agar dump fail ho to web scraper use karna
+    if not entries:
+        print("Primary dump fail hua, Web scraping fallback use ho raha hai...")
+        import requests
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        }
+        try:
+            r = requests.get(channel_url, headers=headers, timeout=25)
+            video_ids = re.findall(r'video\/(\d{15,22})', r.text)
+            unique_ids = list(dict.fromkeys(video_ids))
+            base_url = channel_url.rstrip("/")
+            for vid in unique_ids[:20]:
+                entries.append({
+                    "id": vid,
+                    "url": f"{base_url}/video/{vid}",
+                    "title": f"Educational Short #{vid[-4:]}",
+                })
+        except Exception as e:
+            print(f"Fallback scraping error: {e}")
 
-            if v_id in uploaded_ids:
-                print(f"[Already Uploaded] Video {v_id} skip ki ja rahi hai...")
-                continue
-
-            print(f"[Fresh Video Found] ID: {v_id}")
-            selected_video = {
-                "id": v_id,
-                "url": data.get(
-                    "url", f"https://www.tiktok.com/@placeholder/video/{v_id}"
-                ),
-                "title": data.get("title", "Educational Short"),
-            }
-            break
-        except Exception:
+    for item in entries:
+        v_id = str(item.get("id", ""))
+        if not v_id:
             continue
 
-    process.kill()
-    process.wait()
+        if v_id in uploaded_ids:
+            print(f"[Already Uploaded] Video {v_id} skip ki ja rahi hai...")
+            continue
 
-    return selected_video
+        print(f"[Fresh Video Found] ID: {v_id}")
+        base_url = channel_url.rstrip("/")
+        return {
+            "id": v_id,
+            "url": item.get("url") or f"{base_url}/video/{v_id}",
+            "title": (item.get("title") or "").strip() or f"Educational Short #{v_id[-4:]}",
+        }
+
+    return None
 
 
 def download_tiktok_video(video_url, output_path):
-    cmd = [
+    if os.path.exists(output_path):
+        os.remove(output_path)
+
+    dl_cmd = [
         "yt-dlp",
-        "--impersonate",
-        "chrome",
-        "-f",
-        "bestvideo+bestaudio/best",
-        "--no-warnings",
-        "-o",
-        output_path,
+        "--impersonate", "chrome",
+        "-f", "best[ext=mp4]/best",
+        "-o", output_path,
         video_url,
     ]
-    print(f"Downloading video: {video_url}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-
-    if result.returncode == 0 and os.path.exists(output_path):
-        print(f"Download successful: {output_path}")
-        return True
-    else:
-        print(f"Download error: {result.stderr}")
-        return False
+    print(f"Video Download ho rahi hai: {video_url}...")
+    try:
+        subprocess.run(dl_cmd, check=True)
+        if os.path.exists(output_path):
+            file_size_mb = os.path.getsize(output_path) / (1024 * 1024)
+            print(f"Download successful ({file_size_mb:.2f} MB): {output_path}")
+            return True
+    except subprocess.CalledProcessError as e:
+        print(f"Download error: {e}")
+    return False
 
 
 def get_youtube_service():
@@ -165,7 +172,7 @@ def upload_and_schedule(
 ):
     schedule_iso = get_same_day_schedule_time(minute_offset)
 
-    clean_title = title.replace("\n", " ").strip()[:60]
+    clean_title = re.sub(r'[\r\n]+', ' ', title).strip()[:60]
     video_title = f"{clean_title} #{category_name} #Shorts"
 
     description = (
@@ -197,7 +204,7 @@ def upload_and_schedule(
         part="snippet,status", body=body, media_body=media
     )
     response = request.execute()
-    print(f"Video uploaded successfully! ID: {response.get('id')}")
+    print(f"Video uploaded successfully! Link: https://youtube.com/shorts/{response.get('id')}")
     return response.get("id")
 
 
